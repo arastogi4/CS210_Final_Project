@@ -1,0 +1,7 @@
+source,records,exact_duplicate_records,near_duplicate_cluster_records,cross_source_cluster_records,conflicting_cluster_records,unique_clusters,records_in_any_duplicate_cluster
+ceas,39154,272,7417,0,2,32840,7553
+enron,29767,687,2797,480,0,27851,3419
+ling,2859,0,229,0,0,2733,229
+nazario,1565,26,190,0,0,1441,210
+nigerian_fraud,3332,79,925,75,0,2733,979
+spamassassin,5809,16,878,509,0,5457,886

@@ -1,0 +1,2 @@
+total_records,total_sources,label_0,label_1,missing_labels,unique_hashes,redundant_records,records_in_duplicate_groups,duplicate_hash_groups,cross_source_hashes,conflicting_label_hashes,missing_subjects,missing_bodies,empty_text
+82486,6,39595,42891,0,81890,596,1080,484,2,0,347,5,0

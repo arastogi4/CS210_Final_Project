@@ -1,2 +1,12 @@
 .DS_Store
 .DS-store
+.venv/
+.env
+__pycache__/
+*.pyc
+
+data/processed/
+models/
+checkpoints/
+results/predictions/
+results/splits/

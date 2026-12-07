@@ -1,0 +1,2 @@
+threshold,lsh_threshold,num_perm,shingle_size,total_records,exact_unique_hashes,total_clusters,candidate_pairs,verified_near_duplicate_pairs,cross_source_near_duplicate_pairs,multi_record_clusters,near_duplicate_clusters,records_in_near_duplicate_clusters,cross_source_clusters,conflicting_label_clusters,largest_cluster,skipped_short_representatives,elapsed_seconds
+0.85,0.75,128,3,82486,81890,72624,1644608,1464277,659,3414,2996,12436,426,1,987,11,416.65

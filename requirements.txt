@@ -1,0 +1,11 @@
+pandas
+numpy
+pyarrow
+scikit-learn
+scipy
+datasketch
+matplotlib
+seaborn
+psycopg[binary]
+joblib
+tqdm
