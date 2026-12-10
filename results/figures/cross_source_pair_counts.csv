@@ -1,0 +1,7 @@
+,CEAS,Enron,Ling-Spam,Nazario,Nigerian Fraud,SpamAssassin
+CEAS,0,0,0,0,0,0
+Enron,0,0,0,0,76,574
+Ling-Spam,0,0,0,0,0,0
+Nazario,0,0,0,0,0,0
+Nigerian Fraud,0,76,0,0,0,9
+SpamAssassin,0,574,0,0,9,0
