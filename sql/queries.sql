@@ -1,0 +1,100 @@
+SELECT d.source, e.label, COUNT(e.email_id) AS emails
+FROM datasets AS d
+LEFT JOIN emails AS e ON d.source = e.source
+GROUP BY d.source, e.label
+ORDER BY d.source, e.label;
+
+
+WITH cluster_sizes AS (
+    SELECT duplicate_cluster_id, COUNT(DISTINCT text_hash) AS distinct_hashes
+    FROM emails
+    GROUP BY duplicate_cluster_id
+)
+SELECT e.source, COUNT(*) AS emails,
+    COUNT(*) FILTER (WHERE missing_subject) AS missing_subjects,
+    COUNT(*) FILTER (WHERE missing_body) AS missing_bodies,
+    COUNT(*) FILTER (WHERE label IS NULL) AS missing_labels,
+    COUNT(*) FILTER (WHERE NULLIF(TRIM(date_raw), '') IS NULL) AS missing_dates,
+    COUNT(*) FILTER (WHERE date_raw IS NOT NULL AND sent_at IS NULL) AS dates_without_timestamp,
+    COUNT(*) FILTER (WHERE NULLIF(TRIM(sender), '') IS NULL) AS missing_senders,
+    COUNT(*) FILTER (WHERE NULLIF(TRIM(receiver), '') IS NULL) AS missing_receivers,
+    COUNT(*) - COUNT(DISTINCT text_hash) AS redundant_exact_records,
+       ROUND(100.0 * (COUNT(*) - COUNT(DISTINCT text_hash)) / COUNT(*), 2)
+        AS redundancy_pct,
+    COUNT(*) FILTER (WHERE c.distinct_hashes > 1) AS records_in_near_clusters,
+       ROUND(100.0 * COUNT(*) FILTER (WHERE c.distinct_hashes > 1) / COUNT(*), 2)
+        AS records_in_near_clusters_pct
+FROM emails AS e
+JOIN cluster_sizes AS c ON e.duplicate_cluster_id = c.duplicate_cluster_id
+GROUP BY e.source
+ORDER BY e.source;
+
+WITH cluster_sources AS (
+    SELECT DISTINCT duplicate_cluster_id, source
+    FROM emails
+)
+SELECT a.source AS source_a, b.source AS source_b, COUNT(*) AS shared_clusters
+FROM cluster_sources AS a
+JOIN cluster_sources AS b ON a.duplicate_cluster_id = b.duplicate_cluster_id
+AND a.source < b.source
+GROUP BY a.source, b.source
+ORDER BY shared_clusters DESC, source_a, source_b;
+
+SELECT e.source, e.label, COUNT(*) AS emails,
+AVG(f.character_count) AS mean_characters,
+AVG(f.word_count) AS mean_words,
+AVG(f.subject_length) AS mean_subject_length,
+AVG(f.url_count) AS mean_urls,
+AVG(f.exclamation_count) AS mean_exclamations,
+AVG(f.digit_ratio) AS mean_digit_ratio,
+AVG(f.uppercase_ratio) AS mean_uppercase_ratio,
+AVG(f.suspicious_keyword_count) AS mean_suspicious_keywords
+FROM emails AS e
+JOIN email_features AS f ON e.email_id = f.email_id
+GROUP BY e.source, e.label
+ORDER BY e.source, e.label;
+
+SELECT s.split_id, s.strategy, s.overlap_policy, e.experiment, e.model,
+    MAX(m.value) FILTER (WHERE m.metric = 'accuracy') AS accuracy,
+    MAX(m.value) FILTER (WHERE m.metric = 'f1') AS f1
+FROM splits AS s
+JOIN experiments AS e ON s.split_id = e.split_id
+JOIN metrics AS m ON e.experiment_id = m.experiment_id
+WHERE m.metric IN ('accuracy', 'f1')
+GROUP BY s.split_id, s.strategy, s.overlap_policy, e.experiment, e.model, e.experiment_id
+ORDER BY s.split_id, e.model, e.experiment, e.experiment_id;
+
+
+SELECT x.experiment_id, x.model, e.source,
+    COUNT(*) FILTER (WHERE p.actual_label = 1) AS positives,
+    COUNT(*) FILTER (WHERE p.actual_label = 1 AND p.predicted_label = 0) AS false_negatives,
+    (COUNT(*) FILTER (WHERE p.actual_label = 1 AND p.predicted_label = 0))::NUMERIC
+        / NULLIF(COUNT(*) FILTER (WHERE p.actual_label = 1), 0) AS false_negative_rate
+FROM predictions AS p
+JOIN experiments AS x ON p.experiment_id = x.experiment_id
+JOIN emails AS e ON p.email_id = e.email_id
+GROUP BY x.experiment_id, x.model, e.source
+ORDER BY x.experiment_id, e.source;
+
+
+WITH controlled_splits AS (
+    SELECT DISTINCT split_id
+    FROM experiments
+    WHERE sampling_method IS NOT NULL
+    OR COALESCE(deduplication_method, 'none') <> 'none'
+), experiment_conditions AS (
+    SELECT e.experiment_id, e.split_id, e.model,
+        CASE WHEN e.sampling_method IS NOT NULL THEN 'size-matched'
+                WHEN COALESCE(e.deduplication_method, 'none') <> 'none' THEN 'deduplicated'
+                ELSE 'original' END AS condition
+    FROM experiments AS e
+    JOIN controlled_splits AS s ON e.split_id = s.split_id
+    WHERE e.model IN ('lr', 'nb', 'rf')
+)
+SELECT e.split_id, e.model, e.condition, m.metric, COUNT(m.value) AS runs,
+    AVG(m.value) AS mean, MIN(m.value) AS minimum, MAX(m.value) AS maximum
+FROM experiment_conditions AS e
+JOIN metrics AS m ON e.experiment_id = m.experiment_id
+WHERE m.metric IN ('accuracy', 'f1', 'roc_auc', 'false_negative_rate', 'train_records')
+GROUP BY e.split_id, e.model, e.condition, m.metric
+ORDER BY e.split_id, e.model, m.metric, e.condition;
