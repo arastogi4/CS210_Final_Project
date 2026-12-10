@@ -71,30 +71,43 @@ SELECT x.experiment_id, x.model, e.source,
     (COUNT(*) FILTER (WHERE p.actual_label = 1 AND p.predicted_label = 0))::NUMERIC
         / NULLIF(COUNT(*) FILTER (WHERE p.actual_label = 1), 0) AS false_negative_rate
 FROM predictions AS p
-JOIN experiments AS x ON p.experiment_id = x.experiment_id
+JOIN experiment_membership AS em
+    ON p.experiment_id = em.experiment_id AND p.email_id = em.email_id AND em.partition = 'test'
+JOIN experiments AS x ON em.experiment_id = x.experiment_id
 JOIN emails AS e ON p.email_id = e.email_id
 GROUP BY x.experiment_id, x.model, e.source
 ORDER BY x.experiment_id, e.source;
 
 
-WITH controlled_splits AS (
-    SELECT DISTINCT split_id
-    FROM experiments
-    WHERE sampling_method IS NOT NULL
-    OR COALESCE(deduplication_method, 'none') <> 'none'
-), experiment_conditions AS (
-    SELECT e.experiment_id, e.split_id, e.model,
-        CASE WHEN e.sampling_method IS NOT NULL THEN 'size-matched'
-                WHEN COALESCE(e.deduplication_method, 'none') <> 'none' THEN 'deduplicated'
-                ELSE 'original' END AS condition
+WITH cohorts AS (
+    SELECT e.*,
+           COALESCE(config ->> 'protocol', 'classical') AS protocol,
+           COALESCE(config ->> 'validation_ids_hash', '') AS validation_hash,
+           CASE WHEN sampling_method IS NOT NULL THEN 'size-matched'
+                WHEN COALESCE(deduplication_method, 'none') <> 'none' THEN 'deduplicated'
+                WHEN config ->> 'condition' = 'original' THEN 'original'
+                WHEN NOT (config ? 'protocol') AND experiment = 'pooled'
+                 AND config ->> 'preprocessing' = 'standard'
+                 AND config ->> 'engineered' = 'false' AND config ->> 'balance' = 'false'
+                    THEN 'original' END AS condition
     FROM experiments AS e
-    JOIN controlled_splits AS s ON e.split_id = s.split_id
-    WHERE e.model IN ('lr', 'nb', 'rf')
+), controlled AS (
+    SELECT DISTINCT split_id, model, protocol, validation_hash
+    FROM cohorts WHERE condition IN ('deduplicated', 'size-matched')
+), statistics AS (
+    SELECT e.split_id, e.model, e.protocol, e.validation_hash, e.condition, m.metric,
+           COUNT(m.value) AS runs, AVG(m.value) AS mean, STDDEV_SAMP(m.value) AS sample_sd,
+           MIN(m.value) AS minimum, MAX(m.value) AS maximum
+    FROM cohorts AS e
+    JOIN controlled USING (split_id, model, protocol, validation_hash)
+    JOIN metrics AS m USING (experiment_id)
+    WHERE e.condition IS NOT NULL
+      AND m.metric IN ('accuracy', 'f1', 'roc_auc', 'false_negative_rate', 'train_records')
+    GROUP BY e.split_id, e.model, e.protocol, e.validation_hash, e.condition, m.metric
 )
-SELECT e.split_id, e.model, e.condition, m.metric, COUNT(m.value) AS runs,
-    AVG(m.value) AS mean, MIN(m.value) AS minimum, MAX(m.value) AS maximum
-FROM experiment_conditions AS e
-JOIN metrics AS m ON e.experiment_id = m.experiment_id
-WHERE m.metric IN ('accuracy', 'f1', 'roc_auc', 'false_negative_rate', 'train_records')
-GROUP BY e.split_id, e.model, e.condition, m.metric
-ORDER BY e.split_id, e.model, m.metric, e.condition;
+SELECT s.*, d.mean - s.mean AS dedup_minus_control_mean
+FROM statistics AS s
+LEFT JOIN statistics AS d ON s.condition = 'size-matched' AND d.condition = 'deduplicated'
+    AND (s.split_id, s.model, s.protocol, s.validation_hash, s.metric) =
+        (d.split_id, d.model, d.protocol, d.validation_hash, d.metric)
+ORDER BY s.split_id, s.model, s.protocol, s.metric, s.condition;

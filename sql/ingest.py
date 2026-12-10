@@ -1,6 +1,7 @@
 
 import argparse
 import csv
+from collections import Counter
 from decimal import Decimal, InvalidOperation
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -24,7 +25,9 @@ exclamation_count digit_ratio uppercase_ratio suspicious_keyword_count""".split(
 METRIC_COLUMNS = """train_records test_records train_positive_rate test_positive_rate
 balanced_train_records exact_overlap near_overlap accuracy precision recall f1 macro_f1
 average_precision roc_auc false_negative_rate tn fp fn tp training_seconds
-original_train_records removed_train_records unique_training_clusters""".split()
+original_train_records removed_train_records unique_training_clusters validation_records
+best_epoch epochs_completed best_validation_loss model_seed validation_seed sampling_seed
+omitted_fit_records conflicting_fit_records""".split()
 GROUP_COLUMNS = {"random": "email_id", "exact": "text_hash", "near": "duplicate_cluster_id"}
 
 
@@ -198,11 +201,88 @@ def prediction_rows(path, experiment_id, test_ids, clustered, label_column, coun
                 or row["source"] != clustered[email_id]["source"]
                 or actual != clustered[email_id][label_column] or predicted not in (0, 1)):
             raise ArtifactError(f"Invalid prediction in {path.name}")
+        probability = float(row["positive_probability"])
+        if not math.isfinite(probability) or not 0 <= probability <= 1:
+            raise ArtifactError(f"Invalid probability in {path.name}")
         counts[actual, predicted] += 1
         seen.add(email_id)
-        yield experiment_id, email_id, actual, predicted, float(row["positive_probability"])
+        yield experiment_id, email_id, actual, predicted, probability
     if seen != test_ids:
         raise ArtifactError(f"Incomplete test predictions in {path.name}")
+
+
+def validate_run_membership(base, members, clustered, config, summary):
+    exp_id = summary["experiment_id"]
+    roles = {role: {email for email, saved_role in members.items() if role == saved_role}
+             for role in ("train", "validation", "test")}
+    base_train = {email for email, role in base.items() if role == "train"}
+    base_test = set(base) - base_train
+    fit, validation, test = (roles[role] for role in ("train", "validation", "test"))
+    if test != base_test or not (fit | validation) <= base_train:
+        raise ArtifactError(f"Experiment roles disagree with base split for {exp_id}")
+    if "base_train_ids_hash" in config and config["base_train_ids_hash"] != id_hash(base_train):
+        raise ArtifactError(f"Wrong base training hash for {exp_id}")
+    neural = is_neural(summary["model"])
+    if neural or validation or "validation_records" in config:
+        if (not validation or config.get("validation_records") != len(validation)
+                or config.get("validation_ids_hash") != id_hash(validation)
+                or config.get("base_train_ids_hash") != id_hash(base_train)):
+            raise ArtifactError(f"Validation metadata disagrees with membership for {exp_id}")
+        if summary.get("validation_records") and float(summary["validation_records"]) != len(validation):
+            raise ArtifactError(f"CSV validation count disagrees with membership for {exp_id}")
+        for column in ("duplicate_cluster_id", "text_hash"):
+            groups = {}
+            for email, role in members.items():
+                group = clustered[email][column]
+                if groups.setdefault(group, role) != role:
+                    raise ArtifactError(f"{column} crosses neural partitions for {exp_id}")
+        if config.get("condition", "original") == "original":
+            omitted = base_train - fit - validation
+            if config.get("conflicting_cluster_policy") == "exclude_fit":
+                labels = {}
+                for email in base_train - validation:
+                    row = clustered[email]
+                    labels.setdefault(row["duplicate_cluster_id"], set()).add(row[summary["label_column"]])
+                expected = {email for email in base_train - validation
+                            if len(labels[clustered[email]["duplicate_cluster_id"]]) > 1}
+            else:
+                expected = set()
+            if omitted != expected:
+                raise ArtifactError(f"Original neural fit does not cover its eligible pool for {exp_id}")
+    return fit, test
+
+
+def is_neural(model):
+    return model.lower() == "mlp" or any(
+        name in model.lower() for name in ("bert", "transformer", "roberta")
+    )
+
+
+def verify_prediction_metrics(summary, counts):
+    tn, fp, fn, tp = (counts[pair] for pair in ((0, 0), (0, 1), (1, 0), (1, 1)))
+    both = bool(tn + fp and fn + tp)
+
+    def ratio(numerator, denominator):
+        return numerator / denominator if denominator else 0.0
+
+    positive_f1 = ratio(2 * tp, 2 * tp + fp + fn)
+    expected = {
+        "tn": tn, "fp": fp, "fn": fn, "tp": tp,
+        "accuracy": (tp + tn) / (tn + fp + fn + tp),
+        "precision": ratio(tp, tp + fp) if both else None,
+        "recall": ratio(tp, tp + fn) if tp + fn else None,
+        "f1": positive_f1 if both else None,
+        "macro_f1": (positive_f1 + ratio(2 * tn, 2 * tn + fp + fn)) / 2 if both else None,
+        "false_negative_rate": ratio(fn, fn + tp) if fn + tp else None,
+    }
+    for name, verification in expected.items():
+        if name not in summary:
+            continue
+        value = clean(float(summary[name])) if summary[name] else None
+        if (value is None) != (verification is None) or (
+            value is not None and not math.isclose(value, verification, rel_tol=1e-8, abs_tol=1e-10)
+        ):
+            raise ArtifactError(f"Metric {name} disagrees with predictions for {summary['experiment_id']}")
 
 
 def load_experiments(cursor, results, metrics_path, clustered):
@@ -252,20 +332,18 @@ def load_experiments(cursor, results, metrics_path, clustered):
             if any(row["experiment_id"] != exp_id or row["split_id"] != split_id for row in rows):
                 raise ArtifactError(f"Wrong IDs in {membership_path.name}")
             members = partitions(rows, clustered, label_column, {"train", "validation", "test"})
-        elif dedup not in (None, "none") or sampling or summary["model"] == "mlp":
+        elif dedup not in (None, "none") or sampling or is_neural(summary["model"]):
             require(membership_path)
         else:
             members = base
-        fit_ids = {email for email, role in members.items() if role == "train"}
-        test_ids = {email for email, role in members.items() if role == "test"}
-        if summary["model"] == "mlp":
-            cluster_roles = {}
-            for email, role in members.items():
-                cluster = clustered[email]["duplicate_cluster_id"]
-                if cluster_roles.setdefault(cluster, role) != role:
-                    raise ArtifactError(f"MLP cluster crosses partitions for {exp_id}")
-        if test_ids != {email for email, role in base.items() if role == "test"}:
-            raise ArtifactError(f"Changed test membership for {exp_id}")
+        fit_ids, test_ids = validate_run_membership(base, members, clustered, config, summary)
+        fit_distribution = Counter((clustered[email]["source"], clustered[email][label_column])
+                                   for email in fit_ids)
+        if "fit_distribution" in config:
+            expected = {(row["source"], row["target"]): row["records"]
+                        for row in config["fit_distribution"]}
+            if fit_distribution != expected:
+                raise ArtifactError(f"Fit source/label counts disagree for {exp_id}")
         if (len(fit_ids) != int(summary["train_records"]) or len(test_ids) != int(summary["test_records"])
                 or id_hash(fit_ids) != config["train_ids_hash"] or id_hash(test_ids) != config["test_ids_hash"]):
             raise ArtifactError(f"Membership does not match recorded counts/hashes for {exp_id}")
@@ -284,9 +362,7 @@ def load_experiments(cursor, results, metrics_path, clustered):
         columns = "experiment_id email_id actual_label predicted_label positive_probability".split()
         load_rows(cursor, "predictions", columns, ["experiment_id", "email_id"],
                 prediction_rows(predictions, exp_id, test_ids, clustered, label_column, counts))
-        for metric, labels in zip(("tn", "fp", "fn", "tp"), counts):
-            if summary.get(metric) and int(summary[metric]) != counts[labels]:
-                raise ArtifactError(f"Prediction confusion totals disagree for {exp_id}")
+        verify_prediction_metrics(summary, counts)
         load_rows(cursor, "metrics", ["experiment_id", "metric", "value"], ["experiment_id", "metric"],
                 ((exp_id, metric, clean(float(summary[metric])) if summary[metric] else None)
                 for metric in METRIC_COLUMNS if metric in summary))

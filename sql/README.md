@@ -67,3 +67,16 @@ The baseline inventory in the current checkout reports 82,486 emails, 81,890 exa
 Format references are `src/prepare_data.py`, `src/deduplicate.py`, `src/features.py`, `src/splits.py`, the three existing training writers, `docs/label_policy.md`, `docs/methodology.md`, and `results/metrics.csv`. Course references are the relational databases notebook and CS210 lectures 9.1, 9.2, 10.1, and 12.1. The SQL applies the course's table constraints, joins, grouping, sorting, and aggregates. PostgreSQL COPY and psycopg provide the production equivalents of the notebook's batched inserts and Python database connection.
 
 OpenAI Codex assisted with reviewing the writer contracts and course materials and drafting and testing the database implementation. Final project results require the original project artifacts.
+
+## Verify and export the complete run inventory
+
+```sh
+python sql/ingest.py --processed "$SNAPSHOT/data/processed" --results "$SNAPSHOT/results"
+python sql/verify.py --metrics "$SNAPSHOT/results/metrics.csv" --processed "$SNAPSHOT/data/processed" --output results/sql
+```
+
+Set `SNAPSHOT` to the root of the private snapshot with normal nested directories. Some copies extracted on macOS have literal backslashes in file names. Use a separate staging directory with normalized paths for those copies. On Windows use `$env:DATABASE_URL` for the connection and `psql $env:DATABASE_URL -v ON_ERROR_STOP=1 -f sql/schema.sql` to create tables. Use a fresh database for initial import. The verification command exits nonzero for inventory or integrity discrepancies and writes seven aggregate CSVs after passing. Dataset provenance is documented by matching the source keys in `datasets` to the source inventory in `docs/label_policy.md` and `datasets/README.md`. The shared-cluster CSV counts connected components. The overall direct-pair count comes from `duplicate_pairs`.
+
+The original 42-run snapshot imported on PostgreSQL 16.2 in 95 seconds. Re-ingestion using the stricter prediction and metric checks took 38 seconds and preserved the counts. The verification output reported 6 datasets, 82,486 emails, 81,890 exact hashes, 72,624 clusters, 1,464,277 pairs, 82,486 features, 8 splits, 42 experiments, and 709,434 predictions. All reported violation counts were zero.
+
+After GPU runs return, stage a combined inventory following `docs/mlp.md`. Reuse the same processed files and pass the combined staging directory to `--results`. Use the combined metrics inventory for verification. The long metrics table records validation counts and early-stopping statistics when those values are available. The importer requires the separately recorded train/validation/test roles for MLP and transformer runs. Balanced training runs require a representation for sampling multiplicity before they can be imported.

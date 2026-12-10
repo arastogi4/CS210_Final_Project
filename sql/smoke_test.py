@@ -13,7 +13,7 @@ from psycopg import sql
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from ingest import ArtifactError, EMAIL_COLUMNS, FEATURE_COLUMNS, ingest
+from ingest import ArtifactError, EMAIL_COLUMNS, FEATURE_COLUMNS, id_hash, ingest, validate_run_membership
 
 
 def write_csv(path, rows):
@@ -67,12 +67,13 @@ def make_fixture(root):
         "synthetic_dedup": ("pooled_deduplicated", "one_representative_per_near_cluster",
                             None, memberships[:1] + memberships[2:]),
         "synthetic_control": ("pooled_size_matched", "none", "source_label_size_matched_random",
-                              memberships[1:]),
+                              memberships[:1] + memberships[2:]),
     }
     for exp_id, (name, dedup, sampling, members) in configs.items():
         fit = [row["email_id"] for row in members if row["partition"] == "train"]
         config = dict(base, split_id=split_id, mode="pooled", model="lr", experiment=name,
-                      train_ids_hash=hashlib.sha256("\n".join(fit).encode()).hexdigest())
+                      train_ids_hash=hashlib.sha256("\n".join(fit).encode()).hexdigest(),
+                      preprocessing="standard", engineered=False, balance=False)
         if sampling:
             config["sampling_seed"] = 42
         path = results / "predictions" / f"{exp_id}.json"
@@ -96,7 +97,34 @@ def make_fixture(root):
     return processed, results, results / "metrics.csv"
 
 
+def check_validation_metadata():
+    base = {"a": "train", "b": "train", "c": "test"}
+    members = {**base, "b": "validation"}
+    clustered = {key: {"duplicate_cluster_id": key, "text_hash": key} for key in base}
+    summary = {"experiment_id": "synthetic_neural", "model": "distilbert", "label_column": "label"}
+    config = {"validation_records": 1, "validation_ids_hash": id_hash(["b"]),
+              "base_train_ids_hash": id_hash(["a", "b"])}
+    assert validate_run_membership(base, members, clustered, config, summary) == ({"a"}, {"c"})
+    for invalid in (dict(config, validation_ids_hash=id_hash(["a"])),
+                    dict(config, base_train_ids_hash=id_hash(["a"]))):
+        try:
+            validate_run_membership(base, members, clustered, invalid, summary)
+        except ArtifactError:
+            pass
+        else:
+            raise AssertionError("Invalid neural membership metadata was accepted")
+    clustered["b"]["text_hash"] = "a"
+    try:
+        validate_run_membership(base, members, clustered, config, summary)
+    except ArtifactError:
+        pass
+    else:
+        raise AssertionError("Exact duplicate leakage crossed fit and validation")
+
+
+
 def main():
+    check_validation_metadata()
     # Use a unique schema so existing project data is isolated from the fixture.
     name = sql.Identifier(f"cs210_smoke_{uuid4().hex}")
     directory = Path(__file__).resolve().parent

@@ -3,6 +3,8 @@
 import argparse
 import copy
 import json
+import platform
+import random
 from pathlib import Path
 import shutil
 from tempfile import TemporaryDirectory
@@ -16,10 +18,13 @@ from sklearn.metrics import (
     precision_score, recall_score, roc_auc_score,
 )
 import torch
+import sklearn
 from torch import nn
 
 from src.splits import within_source_split
 from src.train import ROOT, hash_ids, make_id
+from src.train_deduplicated import deduplicate_training
+from src.train_size_matched import distribution, remove_conflicting_clusters, sample_matched_training
 
 
 PRIORITY_SPLITS = {
@@ -28,6 +33,8 @@ PRIORITY_SPLITS = {
     "enron-to-ceas": ("cross", "cross_enron_to_ceas"),
     "five-to-spamassassin": ("cross", "cross_ceas_enron_ling_nazario_nigerian_fraud_to_spamassassin"),
 }
+POOLED_NEAR = "8857ab2e43f9134dbf93"
+PROTOCOL = "validation_aware_v1"
 HIDDEN_WIDTHS = (256, 128)
 THRESHOLD = 0.5
 
@@ -42,20 +49,31 @@ def parse_args():
     parser.add_argument("--output", type=Path, required=True, help="Separate staging directory")
     parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
     parser.add_argument("--seed", type=int, default=42, help="Model and validation seed")
+    parser.add_argument("--validation-seed", type=int, default=42)
+    parser.add_argument("--condition", choices=("original", "deduplicated", "size-matched"),
+                        default="original")
+    parser.add_argument("--sampling-seed", type=int, choices=range(42, 47))
+    parser.add_argument("--plan-only", action="store_true", help="Verify and print fit distributions without training")
     parser.add_argument("--epochs", type=int, default=20)
     parser.add_argument("--batch-size", type=int, default=256)
     args = parser.parse_args()
-    if min(args.epochs, args.batch_size) < 1 or not 0 <= args.seed < 2**32:
+    if min(args.epochs, args.batch_size) < 1 or not all(0 <= seed < 2**32 for seed in (args.seed, args.validation_seed)):
         parser.error("Use positive epochs and batch size, and a seed in [0, 2**32).")
+    if (args.condition == "size-matched") != (args.sampling_seed is not None):
+        parser.error("A sampling seed is required only for size-matched training")
     return args
 
 
 def load_split(args, metrics):
+    dedup = metrics.get("deduplication_method", pd.Series("none", index=metrics.index))
+    sampling = metrics.get("sampling_method", pd.Series(None, index=metrics.index, dtype="string"))
     baseline = metrics.loc[
         metrics["strategy"].eq("near") & metrics["label_column"].eq("label")
         & metrics["model"].isin(["lr", "nb", "rf"])
-        & metrics["deduplication_method"].astype("string").fillna("none").eq("none")
-        & metrics["sampling_method"].isna()
+        & dedup.astype("string").fillna("none").eq("none") & sampling.isna()
+        & metrics["preprocessing"].eq("standard")
+        & metrics["engineered"].astype("string").str.lower().eq("false")
+        & metrics["balanced"].astype("string").str.lower().eq("false")
     ]
     if args.split:
         mode, name = PRIORITY_SPLITS[args.split]
@@ -69,11 +87,25 @@ def load_split(args, metrics):
     split_id = row["split_id"]
     if len(split_id) != 20 or any(c not in "0123456789abcdef" for c in split_id):
         raise ValueError("Invalid split ID in baseline metrics")
-    config_path = args.results / "predictions" / f"{row['experiment_id']}.json"
-    config = json.loads(config_path.read_text(encoding="utf-8"))
-    for field in ("split_id", "strategy", "label_column", "mode", "experiment"):
-        if config[field] != row[field]:
-            raise ValueError(f"Baseline config differs from metrics on {field}")
+    configs = []
+    for candidate in baseline.to_dict("records"):
+        experiment_id = candidate["experiment_id"]
+        if len(experiment_id) != 20 or any(c not in "0123456789abcdef" for c in experiment_id):
+            raise ValueError("Invalid experiment ID in baseline metrics")
+        config_path = args.results / "predictions" / f"{experiment_id}.json"
+        config = json.loads(config_path.read_text(encoding="utf-8"))
+        for field in ("split_id", "strategy", "label_column", "mode", "experiment", "model"):
+            if config[field] != candidate[field] or (field != "model" and candidate[field] != row[field]):
+                raise ValueError(f"Baseline config differs from metrics on {field}")
+        configs.append({field: config[field] for field in
+                        ("strategy", "label_column", "seed", "train_ids_hash", "test_ids_hash")})
+    config = configs[0]
+    if any(other != config for other in configs):
+        raise ValueError("Baseline models disagree on saved split seed or membership hashes")
+    if args.condition != "original" and (row["mode"], row["experiment"]) != PRIORITY_SPLITS["pooled"]:
+        raise ValueError("Controlled training requires a pooled near-aware split")
+    if args.split == "pooled" and split_id != POOLED_NEAR:
+        raise ValueError("The pooled baselines do not reference the original pooled near split")
 
     split_path = args.results / "splits" / f"{split_id}.csv"
     saved = pd.read_csv(split_path, dtype={"email_id": str, "source": str})
@@ -92,7 +124,8 @@ def load_split(args, metrics):
 
     emails = pd.read_parquet(
         args.processed / "emails_clustered.parquet",
-        columns=["email_id", "source", "label", "text", "text_hash", "duplicate_cluster_id"],
+        columns=["email_id", "source", "label", "text", "text_hash", "duplicate_cluster_id",
+                 "missing_subject", "missing_body"],
     )
     data = saved.merge(emails, on="email_id", how="left", validate="one_to_one", suffixes=("", "_data"))
     if (data[["text", "text_hash", "duplicate_cluster_id"]].isna().any().any()
@@ -117,6 +150,23 @@ def partition(data, seed):
                 raise ValueError(f"{column} crosses fit, validation or test partitions")
             seen.update(groups)
     return fit, validation, test
+
+
+def select_fit(fit_pool, condition, sampling_seed):
+    eligible = remove_conflicting_clusters(fit_pool)
+    if eligible["target"].nunique() != 2:
+        raise ValueError("Conflict exclusion left fewer than two fitting classes")
+    if condition == "original":
+        return eligible
+    representatives, _ = deduplicate_training(eligible)
+    if condition == "deduplicated":
+        return representatives
+    return sample_matched_training(eligible, representatives, sampling_seed)
+
+
+def composition(frame):
+    return [{"source": source, "target": int(label), "records": int(count)}
+            for (source, label), count in distribution(frame).items()]
 
 
 def make_vectorizer():
@@ -217,7 +267,19 @@ def run(args):
         raise ValueError("Choose a staging directory outside --results")
     metrics = pd.read_csv(args.results / "metrics.csv", dtype={"split_id": str, "experiment_id": str})
     row, split_config, split_path, data = load_split(args, metrics)
-    fit, validation, test = partition(data, args.seed)
+    fit_pool, validation, test = partition(data, args.validation_seed)
+    fit = select_fit(fit_pool, args.condition, args.sampling_seed)
+    train_hash, validation_hash = (hash_ids(frame["email_id"]) for frame in (fit, validation))
+    if args.plan_only:
+        print(json.dumps({
+            "condition": args.condition, "sampling_seed": args.sampling_seed,
+            "fit": len(fit), "validation": len(validation), "test": len(test),
+            "train_ids_hash": train_hash, "validation_ids_hash": validation_hash,
+            "test_ids_hash": split_config["test_ids_hash"], "fit_distribution": composition(fit),
+        }, indent=2))
+        return
+    random.seed(args.seed)
+    np.random.seed(args.seed)
     selected_device = args.device
     if selected_device == "auto":
         selected_device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -230,11 +292,18 @@ def run(args):
     x_val = vectorizer.transform(validation["text"])
     y_fit = fit["target"].to_numpy(dtype=np.float32)
     y_val = validation["target"].to_numpy(dtype=np.float32)
-    train_hash, validation_hash = (hash_ids(frame["email_id"]) for frame in (fit, validation))
+    dedup = args.condition == "deduplicated"
+    matched = args.condition == "size-matched"
     config = {
         **split_config,
+        "condition": args.condition, "protocol": PROTOCOL, "conflicting_cluster_policy": "exclude_fit",
+        "sampling_seed": args.sampling_seed,
+        "sampling_method": "source_label_size_matched_random" if matched else None,
+        "fit_distribution": composition(fit),
+        "omitted_fit_records": len(fit_pool) - len(fit),
+        "conflicting_fit_records": len(fit_pool) - len(remove_conflicting_clusters(fit_pool)),
         "split_id": row["split_id"], "experiment": row["experiment"], "model": "mlp",
-        "mode": row["mode"], "model_seed": args.seed, "validation_seed": args.seed,
+        "mode": row["mode"], "model_seed": args.seed, "validation_seed": args.validation_seed,
         "base_train_ids_hash": split_config["train_ids_hash"], "train_ids_hash": train_hash,
         "validation_ids_hash": validation_hash, "validation_records": len(validation),
         "train_records": len(fit), "test_records": len(test), "original_train_records": len(fit) + len(validation),
@@ -242,10 +311,14 @@ def run(args):
         "test_sources": sorted(test["source"].unique().tolist()),
         "max_features": 10_000, "input_features": x_fit.shape[1], "hidden_widths": HIDDEN_WIDTHS,
         "ngram_range": (1, 2), "min_df": 2, "sublinear_tf": True, "preprocessing": "standard",
-        "engineered": False, "balance": False, "deduplication_method": "none",
+        "engineered": False, "balance": False, "deduplication_method": "one_representative_per_near_cluster" if dedup else "none",
         "epochs": args.epochs, "batch_size": args.batch_size, "learning_rate": 0.001,
         "weight_decay": 0.01, "dropout": 0.3, "patience": 3, "threshold": THRESHOLD,
         "device": selected_device, "torch_version": str(torch.__version__),
+        "python_version": platform.python_version(), "sklearn_version": sklearn.__version__,
+        "numpy_version": np.__version__, "pandas_version": pd.__version__,
+        "cuda_version": torch.version.cuda,
+        "device_name": torch.cuda.get_device_name(device) if device.type == "cuda" else platform.machine(),
     }
     exp_id = make_id(config)
     if (args.output / exp_id).exists():
@@ -277,8 +350,13 @@ def run(args):
         frame[["email_id", "source", "target"]].assign(partition=role)
         for frame, role in ((fit, "train"), (validation, "validation"), (test, "test"))
     ]).assign(experiment_id=exp_id, split_id=config["split_id"])
+    extra_fields = """condition protocol validation_records validation_ids_hash base_train_ids_hash
+        train_ids_hash test_ids_hash best_epoch epochs_completed best_validation_loss model_seed
+        validation_seed sampling_seed sampling_method omitted_fit_records conflicting_fit_records
+        deduplication_method""".split()
+    fields = list(dict.fromkeys([*metrics.columns, *extra_fields]))
     destination = save_outputs(
-        args.output, split_path, config, pd.DataFrame([summary]).reindex(columns=metrics.columns),
+        args.output, split_path, config, pd.DataFrame([summary]).reindex(columns=fields),
         predictions, members,
     )
     print(f"Staged results in {destination}", flush=True)
@@ -287,5 +365,5 @@ def run(args):
 if __name__ == "__main__":
     try:
         run(parse_args())
-    except (ValueError, OSError, KeyError) as error:
+    except (ValueError, OSError, KeyError, RuntimeError) as error:
         raise SystemExit(f"MLP failed: {error}") from None

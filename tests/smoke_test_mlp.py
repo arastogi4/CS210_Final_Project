@@ -1,5 +1,6 @@
 """Check the MLP CLI on disposable synthetic data. Run from the repository root."""
 
+import argparse
 import hashlib
 import json
 from pathlib import Path
@@ -30,7 +31,7 @@ def make_fixture(root, fields):
                 text += " heldoutvocabulary"
             emails.append({
                 "email_id": email_id, "source": "synthetic", "label": label,
-                "text": text, "text_hash": f"hash_{group}", "duplicate_cluster_id": f"group_{group}",
+                "text": text, "text_hash": f"hash_{group}", "missing_subject": False, "missing_body": False, "duplicate_cluster_id": f"group_{group}",
             })
             members.append(dict(email_id=email_id, source="synthetic", target=label, partition=role))
     pd.DataFrame(emails).to_parquet(processed / "emails_clustered.parquet", index=False)
@@ -39,7 +40,8 @@ def make_fixture(root, fields):
         for role in ("train", "test")
     })
     split_id = hashlib.sha256(json.dumps(base, sort_keys=True).encode()).hexdigest()[:20]
-    baseline = dict(base, split_id=split_id, experiment="pooled", model="lr", mode="pooled")
+    baseline = dict(base, split_id=split_id, experiment="pooled", model="lr", mode="pooled",
+                    preprocessing="standard", engineered=False, balanced=False)
     exp_id = hashlib.sha256(json.dumps(baseline, sort_keys=True).encode()).hexdigest()[:20]
     (results / "predictions" / f"{exp_id}.json").write_text(json.dumps(baseline), encoding="utf-8")
     pd.DataFrame(members).to_csv(results / "splits" / f"{split_id}.csv", index=False)
@@ -50,16 +52,20 @@ def make_fixture(root, fields):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
+    parser.add_argument("--script", help=argparse.SUPPRESS)
+    args = parser.parse_args()
     fields = pd.read_csv("results/metrics.csv", nrows=0).columns.tolist()
     with TemporaryDirectory(prefix="cs210-synthetic-mlp-") as temporary:
         root = Path(temporary)
         processed, results, split_id, emails = make_fixture(root, fields)
         authoritative = {file: file.read_bytes() for file in results.rglob("*") if file.is_file()}
         output = root / "staged"
-        entry = [sys.argv[1]] if len(sys.argv) == 2 else ["-m", "src.train_mlp"]
+        entry = [args.script] if args.script else ["-m", "src.train_mlp"]
         cmd = [
-            sys.executable, *entry, "--split", "pooled", "--results", str(results),
-            "--processed", str(processed), "--output", str(output), "--device", "cpu",
+            sys.executable, *entry, "--split-id", split_id, "--results", str(results),
+            "--processed", str(processed), "--output", str(output), "--device", args.device,
             "--epochs", "2", "--batch-size", "8",
         ]
         subprocess.run(cmd, check=True)
@@ -72,7 +78,8 @@ def main():
         groups = members.merge(pd.DataFrame(emails)[["email_id", "duplicate_cluster_id"]], on="email_id")
         assert config["model"] == "mlp" and config["split_id"] == split_id
         assert config["input_features"] == 9  # Held-out-only unigram and bigram are absent.
-        assert metrics.columns.tolist() == fields
+        assert metrics.columns.tolist()[:len(fields)] == fields
+        assert metrics.loc[0, "validation_records"] == 8
         assert predictions.columns.tolist() == [
             "email_id", "source", "experiment_id", "actual_label", "predicted_label", "positive_probability",
         ]
@@ -93,6 +100,30 @@ def main():
         assert all(file.read_bytes() == content for file, content in authoritative.items())
         duplicate = subprocess.run(cmd, capture_output=True, text=True)
         assert duplicate.returncode != 0 and "Run already staged" in duplicate.stderr
+        plans = []
+        for condition, seed in [("original", None), ("deduplicated", None),
+                                *(("size-matched", number) for number in range(42, 47))]:
+            options = ["--plan-only", "--condition", condition]
+            if seed is not None:
+                options += ["--sampling-seed", str(seed)]
+            plans.append(json.loads(subprocess.check_output([*cmd, *options], text=True)))
+        assert len({row["validation_ids_hash"] for row in plans}) == 1
+        assert len({row["test_ids_hash"] for row in plans}) == 1
+        assert [row["fit"] for row in plans] == [32] + [16] * 6
+        assert all(row["fit_distribution"] == plans[1]["fit_distribution"] for row in plans[2:])
+        missing = results / "splits" / f"{split_id}.csv"
+        split_bytes = missing.read_bytes()
+        missing.unlink()
+        absent = subprocess.run([*cmd, "--plan-only"], capture_output=True, text=True)
+        assert absent.returncode != 0 and missing.name in absent.stderr
+        missing.write_bytes(split_bytes)
+        altered = pd.read_csv(missing)
+        altered.loc[0, "target"] = 1 - altered.loc[0, "target"]
+        altered.to_csv(missing, index=False)
+        mismatch = subprocess.run([*cmd, "--plan-only"], capture_output=True, text=True)
+        assert mismatch.returncode != 0 and "does not match the processed email data" in mismatch.stderr
+        missing.write_bytes(split_bytes)
+        print("Seven synthetic plans share validation/test IDs and all five controls match.")
         print("Synthetic MLP smoke passed: 32 fit, 8 validation, 4 test; writer formats and rerun guard verified.")
 
 
