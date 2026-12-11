@@ -1,0 +1,164 @@
+// PostgreSQL schema. See schema.sql for CHECK and generated-column expressions.
+
+
+Table datasets {
+  source text [pk]
+}
+
+Table duplicate_clusters {
+  duplicate_cluster_id text [pk]
+}
+
+Table emails {
+  email_id text [pk]
+  source text [not null]
+  source_row bigint [not null]
+  sender text
+  receiver text
+  date_raw text
+  sent_at timestamptz
+  subject text [not null]
+  body text [not null]
+  text text [not null]
+  urls text
+  raw_label text
+  label smallint
+  canonical_label smallint
+  missing_subject boolean [not null]
+  missing_body boolean [not null]
+  text_hash text [not null]
+  duplicate_cluster_id text [not null]
+
+  indexes {
+    (source, source_row) [unique]
+    (text_hash) [name: 'emails_text_hash_idx']
+    (duplicate_cluster_id) [name: 'emails_cluster_idx']
+  }
+}
+
+Table duplicate_pairs {
+  email_id_a text [not null]
+  email_id_b text [not null]
+  similarity "double precision" [not null]
+
+  indexes {
+    (email_id_a, email_id_b) [pk]
+    (email_id_b) [name: 'duplicate_pairs_b_idx']
+  }
+}
+
+Table email_features {
+  email_id text [pk]
+  character_count bigint [not null]
+  word_count bigint [not null]
+  subject_length bigint [not null]
+  url_count bigint [not null]
+  exclamation_count bigint [not null]
+  digit_ratio "double precision" [not null]
+  uppercase_ratio "double precision" [not null]
+  suspicious_keyword_count bigint [not null]
+}
+
+Table splits {
+  split_id text [pk]
+  strategy text [not null]
+  seed integer [not null]
+  label_column text [not null]
+  overlap_policy text [not null]
+  train_ids_hash text [not null]
+  test_ids_hash text [not null]
+}
+
+Table split_groups {
+  split_id text [not null]
+  leakage_group text [not null]
+  partition text [not null]
+
+  indexes {
+    (split_id, leakage_group) [pk]
+    (split_id, leakage_group, partition) [unique]
+  }
+}
+
+Table split_membership {
+  split_id text [not null]
+  email_id text [not null]
+  target smallint [not null]
+  partition text [not null]
+  leakage_group text [not null]
+
+  indexes {
+    (split_id, email_id) [pk]
+    (split_id, email_id, partition) [unique]
+    (email_id) [name: 'split_membership_email_idx']
+  }
+}
+
+Table experiments {
+  experiment_id text [pk]
+  split_id text [not null]
+  experiment text [not null]
+  model text [not null]
+  mode text [not null]
+  deduplication_method text
+  sampling_method text
+  sampling_seed integer
+  config jsonb [not null]
+
+  indexes {
+    (experiment_id, split_id) [unique]
+    (split_id) [name: 'experiments_split_idx']
+  }
+}
+
+Table experiment_membership {
+  experiment_id text [not null]
+  split_id text [not null]
+  email_id text [not null]
+  partition text [not null]
+  base_partition text [note: 'Generated from partition; validation maps to train']
+
+  indexes {
+    (experiment_id, email_id) [pk]
+    (experiment_id, email_id, partition) [unique]
+    (split_id, email_id) [name: 'experiment_membership_split_email_idx']
+  }
+}
+
+Table predictions {
+  experiment_id text [not null]
+  email_id text [not null]
+  partition text [not null, default: 'test']
+  actual_label smallint [not null]
+  predicted_label smallint [not null]
+  positive_probability "double precision" [not null]
+
+  indexes {
+    (experiment_id, email_id) [pk]
+  }
+}
+
+Table metrics {
+  experiment_id text [not null]
+  metric text [not null]
+  value "double precision"
+
+  indexes {
+    (experiment_id, metric) [pk]
+  }
+}
+
+Ref: emails.source > datasets.source
+Ref: emails.duplicate_cluster_id > duplicate_clusters.duplicate_cluster_id
+Ref: duplicate_pairs.email_id_a > emails.email_id
+Ref: duplicate_pairs.email_id_b > emails.email_id
+Ref: email_features.email_id - emails.email_id
+Ref: split_groups.split_id > splits.split_id
+Ref: split_membership.(split_id, leakage_group, partition) > split_groups.(split_id, leakage_group, partition)
+Ref: split_membership.split_id > splits.split_id
+Ref: split_membership.email_id > emails.email_id
+Ref: experiments.split_id > splits.split_id
+Ref: experiment_membership.(experiment_id, split_id) > experiments.(experiment_id, split_id)
+Ref: experiment_membership.(split_id, email_id, base_partition) > split_membership.(split_id, email_id, partition)
+Ref: predictions.(experiment_id, email_id, partition) > experiment_membership.(experiment_id, email_id, partition)
+Ref: metrics.experiment_id > experiments.experiment_id

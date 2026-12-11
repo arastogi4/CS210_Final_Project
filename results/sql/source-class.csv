@@ -1,0 +1,11 @@
+source,label,emails
+ceas,0,17312
+ceas,1,21842
+enron,0,15791
+enron,1,13976
+ling,0,2401
+ling,1,458
+nazario,1,1565
+nigerian_fraud,1,3332
+spamassassin,0,4091
+spamassassin,1,1718

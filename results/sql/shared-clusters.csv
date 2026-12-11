@@ -1,0 +1,4 @@
+source_a,source_b,shared_clusters
+enron,spamassassin,381
+enron,nigerian_fraud,50
+nigerian_fraud,spamassassin,5
