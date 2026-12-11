@@ -1,0 +1,3 @@
+group,records,verified_pairs,possible_pairs,minimum_similarity,median_similarity,maximum_similarity
+largest,987,486591,486591,0.9518828451882845,0.9872611464968153,0.9872611464968153
+conflicting,2,1,1,0.8654028436018958,0.8654028436018958,0.8654028436018958

@@ -1,0 +1,39 @@
+# Ved — EDA and results interpretation (draft for group report)
+
+> Initial analysis of the 42 classical evaluations. See `ved_final_results.md` for the completed 179-run analysis, real bootstrap intervals, and updated error analysis. The remaining-work statements below describe the initial snapshot.
+
+## Dataset characteristics and quality
+
+There are 82,486 emails in six sources. 39,595 of them (48.0%) have a negative supplied label and 42,891 of them (52.0%) have a positive supplied label. Although the combined dataset comes close to being balanced, this hides significant source-level differences: CEAS comprises 39,154 emails and Enron comprises 29,767, together representing 83.6% of the total dataset. Ling-Spam and SpamAssassin include mainly negative labels, while every Nazario and Nigerian Fraud email is labeled positively. Hence, source identification can act as a proxy for classification. Positive labels cover general spam and fraud as well as potential phishing attempts; they do not independently establish malicious intent. For more information, see `dataset_provenance.md`.
+
+The audit revealed 347 missing subjects and 5 missing bodies, with no missing labels or empty combined texts. The low level of missingness does not exclude differences at the source level. Missingness and class composition are demonstrated in `class_counts.png`, `class_balance.png`, and `missingness.png`.
+
+## Duplicate structure and structural features
+
+The exact hash audit identified 81,890 unique hashes and 596 redundant exact records (0.72% of the total messages). Redundant records count copies beyond one per hash, while exact duplicate membership counts all records within repeated groups (1,080). Approximate near-duplicate clustering resulted in 72,624 connected components, including 2,996 near-duplicate clusters containing 12,436 records (15.08%). The largest cluster includes 987 records. There are 426 cross-source clusters, 659 detected direct cross-source near-duplicate pairs, and one conflicting-label cluster. Near-duplicate pairs are not the same as connected components since not all transitive cluster members necessarily exceed the pairwise similarity threshold. Approximate near-duplicate detection via MinHash candidate retrieval can miss some duplicates. Source-level duplicate rates are shown in `duplicate_rates.png` with the total number of records in each source as the denominator; exact and near membership can overlap. Cluster sizes and direct cross-source pairs are represented in `cluster_sizes.png` and `cross_source_pairs.png`, respectively.
+
+Eight existing structural features were summarized for each source and supplied label. For example, the mean number of URLs is 3.40 for CEAS and 4.12 for SpamAssassin, but zero for Enron and Ling-Spam. The latter two also have zero uppercase ratios. According to the team's previous methodology, there are tokenized URL prefixes; thus, these zeros can refer to formatting issues rather than a lack of links in emails. These are group means, not distributions of individual emails. Preprocessing at the source level can influence the portability of structural features, and the current results do not reveal its causal effect.
+
+## Baseline model performance and generalization
+
+Logistic regression had 98.59% accuracy and 98.65% positive-class F1 on the pooled near-aware split. Within-source accuracy levels were 99.32% for CEAS and 98.76% for Enron. Training on CEAS and testing on Enron dropped accuracy to 76.23% and F1 to 72.24%, missing 34.11% of positive test messages. The other way around achieved 75.63% accuracy and 81.92% F1, but its false-negative rate was only 1.04%. Thus, comparable accuracy levels hide different error patterns. Holding out SpamAssassin as the test source resulted in 90.11% accuracy and 81.35% F1 on a test set with a 22.81% positive rate. Therefore, accuracy should be considered with F1, recall, false-negative rate, and confusion counts. The reasons for cross-source degradation may include differences in label semantics, class balance, corpus preparation, and vocabulary. Random, exact-aware, and near-aware splits do not have to include the same test records; thus, any observed differences cannot be seen as causal estimates of leakage. See `baseline_accuracy.png`, `baseline_f1.png`, `baseline_false_negative_rate.png` and the confusion matrices.
+
+## Controlled training reduction
+
+The pooled near-aware experiment included 65,989 original training records and 16,497 test records. After deduplicating the training partition, 58,115 records remained; that is, 7,874 records (11.93%) were removed, including two from a conflicting-label cluster. The training positive rate changed from 52.00% to 48.17%. Five random subsets for training (seeds 42–46) were matched to the deduplicated training size and source-label composition according to the existing sampling summary. The experiment scripts check that test IDs and labels match the original predictions; supplied aggregate files agree on split ID and counts, though the actual memberships have not been independently verified in the current analysis.
+
+| Model | Original accuracy (%) | Dedup accuracy (%) | Matched mean (%) | Sample SD (pp) | Matched range (%) | Dedup minus mean (pp) |
+|---|---:|---:|---:|---:|---:|---:|
+| LR | 98.59 | 92.60 | 98.56 | 0.075 | 98.44–98.64 | −5.95 |
+| NB | 95.44 | 97.01 | 95.35 | 0.055 | 95.30–95.44 | +1.65 |
+| RF | 97.02 | 90.93 | 96.81 | 0.092 | 96.70–96.90 | −5.87 |
+
+The sample standard deviation based on five seeds reflects variation among the random control training subsets and is not a population confidence interval. The controls stayed close to the original training results, while the representative-per-cluster condition affected each model differently. Logistic regression and random forest showed an increase in false-negative rate after deduplication (12.67% and 14.02% against 1.08% and 2.54%, respectively). Naive Bayes performed better (3.43% against 7.09%). Though matching the size and source-label counts helps control for two possible causes, limitations are still present regarding representative selection, exclusion of conflicting clusters, and residual distribution differences. The data do not prove that duplicate removal is helpful or harmful in general.
+
+## Remaining analysis and limitations
+
+The individual predictions, split memberships, and authoritative clustered/feature Parquet files were not provided in the initial repository snapshot. Paired cluster-bootstrap intervals have not been calculated; there is an optional implementation of this procedure in the code, which checks the prediction IDs and labels and resamples clusters with replacement (2,000 replicates, seed 42). Any intervals are conditional on the fitted models and corpus used, not on training variations or performance on future populations. Comparisons are exploratory. Detailed false-negative analyses, review of the largest and conflicting clusters, and updated MLP/DistilBERT figures have to be completed when the actual files arrive. No synthetic results are used as research findings.
+
+## Reproducibility
+
+Run `python -m analysis.eda`, `python -m analysis.visualize_results`, and `python -m analysis.statistical_analysis` from the repository root. These scripts load the existing results, leave the training pipeline unchanged, and produce figures and summary tables in `results/figures/`. All three scripts ran successfully in Ved's local Windows environment, and all four unit tests passed (`python -m unittest analysis.test_statistical_analysis`). The real-data bootstrap was skipped because the clustered Parquet file was unavailable. The individual contribution statement should reflect the actual work performed. According to the professor's rubric, the final report length should be 12–18 pages for the group of three people, contrary to the 6–8 pages suggested in the individual assignment plan.
