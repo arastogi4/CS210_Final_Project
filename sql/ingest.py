@@ -27,7 +27,7 @@ balanced_train_records exact_overlap near_overlap accuracy precision recall f1 m
 average_precision roc_auc false_negative_rate tn fp fn tp training_seconds
 original_train_records removed_train_records unique_training_clusters validation_records
 best_epoch epochs_completed best_validation_loss model_seed validation_seed sampling_seed
-omitted_fit_records conflicting_fit_records""".split()
+omitted_fit_records conflicting_fit_records original_fit_records test_loss""".split()
 GROUP_COLUMNS = {"random": "email_id", "exact": "text_hash", "near": "duplicate_cluster_id"}
 
 
@@ -91,7 +91,6 @@ def parse_date(raw):
             parsed = parsedate_to_datetime(raw)
         except (ValueError, OverflowError):
             return None
-    # Preserve the raw date even when the time zone is unknown.
     try:
         return parsed.astimezone(timezone.utc) if parsed.tzinfo else None
     except (ValueError, OverflowError):
@@ -309,12 +308,14 @@ def load_experiments(cursor, results, metrics_path, clustered):
         if saved_signature != signature:
             raise ArtifactError(f"Conflicting metadata for split {split_id}")
 
-        if summary.get("balanced", "").lower() == "true":
-            raise ArtifactError("Balanced experiments require a separate resampling representation")
+        balanced = summary.get("balanced", "").lower() == "true"
+        if bool(config.get("balance", False)) != balanced:
+            raise ArtifactError(f"Balance flag differs from config for {exp_id}")
+        if balanced and int(summary["balanced_train_records"]) < int(summary["train_records"]):
+            raise ArtifactError(f"Invalid oversampled count for {exp_id}")
         membership_path = results / "splits" / f"{exp_id}_membership.csv"
         label_column = summary["label_column"]
         dedup, sampling = summary.get("deduplication_method") or None, summary.get("sampling_method") or None
-        # pandas serializes this nullable integer as e.g. "42.0".
         sampling_value = summary.get("sampling_seed")
         sampling_seed = None
         if sampling_value:
@@ -394,7 +395,6 @@ def ingest(connection, processed, results, metrics_path):
         load_rows(cursor, "duplicate_pairs", ["email_id_a", "email_id_b", "similarity"],
                 ["email_id_a", "email_id_b"], pair_rows(pairs, clustered))
 
-        # Validate coverage against the input snapshot, even on a rerun.
         feature_ids = set()
 
         def feature_rows():
@@ -424,7 +424,6 @@ def main():
     except ArtifactError as error:
         parser.exit(1, f"Ingestion failed: {error}\n")
     except (ValueError, KeyError, OSError, OverflowError) as error:
-        # Avoid echoing any parsed email field.
         if isinstance(error, KeyError):
             parser.exit(1, "Ingestion failed: unknown ID or missing artifact field\n")
         parser.exit(1, f"Ingestion failed: {type(error).__name__}. Check artifact format and coverage.\n")

@@ -77,7 +77,7 @@ def main():
         members = pd.read_csv(stage / "splits" / f"{exp_id}_membership.csv")
         groups = members.merge(pd.DataFrame(emails)[["email_id", "duplicate_cluster_id"]], on="email_id")
         assert config["model"] == "mlp" and config["split_id"] == split_id
-        assert config["input_features"] == 9  # Held-out-only unigram and bigram are absent.
+        assert config["input_features"] == 9
         assert metrics.columns.tolist()[:len(fields)] == fields
         assert metrics.loc[0, "validation_records"] == 8
         assert predictions.columns.tolist() == [

@@ -125,7 +125,7 @@ def load_split(args, metrics):
     emails = pd.read_parquet(
         args.processed / "emails_clustered.parquet",
         columns=["email_id", "source", "label", "text", "text_hash", "duplicate_cluster_id",
-                 "missing_subject", "missing_body"],
+            "missing_subject", "missing_body"],
     )
     data = saved.merge(emails, on="email_id", how="left", validate="one_to_one", suffixes=("", "_data"))
     if (data[["text", "text_hash", "duplicate_cluster_id"]].isna().any().any()
@@ -179,7 +179,6 @@ def make_vectorizer():
 def batches(matrix, labels, order, size, device):
     for start in range(0, len(order), size):
         indices = order[start:start + size]
-        # Keep the full representation sparse and densify only the current batch.
         inputs = torch.from_numpy(matrix[indices].toarray()).to(device)
         targets = torch.from_numpy(labels[indices]).to(device)
         yield inputs, targets
@@ -262,7 +261,6 @@ def save_outputs(output, split_path, config, metrics, predictions, members):
 
 
 def run(args):
-    # Staging must not be placed under the authoritative results directory.
     if args.output.resolve().is_relative_to(args.results.resolve()):
         raise ValueError("Choose a staging directory outside --results")
     metrics = pd.read_csv(args.results / "metrics.csv", dtype={"split_id": str, "experiment_id": str})

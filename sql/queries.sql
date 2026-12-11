@@ -54,7 +54,11 @@ JOIN email_features AS f ON e.email_id = f.email_id
 GROUP BY e.source, e.label
 ORDER BY e.source, e.label;
 
-SELECT s.split_id, s.strategy, s.overlap_policy, e.experiment, e.model,
+SELECT s.split_id, s.strategy, s.overlap_policy, e.experiment_id, e.experiment, e.model,
+    e.config ->> 'feature_mode' AS feature_mode, e.config ->> 'preprocessing' AS preprocessing,
+    e.config ->> 'engineered' AS engineered, e.config ->> 'balance' AS balanced,
+    e.config ->> 'condition' AS condition, e.sampling_seed,
+    e.config ->> 'representative_policy' AS representative_policy,
     MAX(m.value) FILTER (WHERE m.metric = 'accuracy') AS accuracy,
     MAX(m.value) FILTER (WHERE m.metric = 'f1') AS f1
 FROM splits AS s
@@ -81,13 +85,16 @@ ORDER BY x.experiment_id, e.source;
 
 WITH cohorts AS (
     SELECT e.*,
-           COALESCE(config ->> 'protocol', 'classical') AS protocol,
+           COALESCE(config ->> 'protocol',
+               CASE WHEN config ? 'validation_ids_hash' THEN model ELSE 'classical' END) AS protocol,
            COALESCE(config ->> 'validation_ids_hash', '') AS validation_hash,
            CASE WHEN sampling_method IS NOT NULL THEN 'size-matched'
+                WHEN experiment = 'pooled_representative_sensitivity' THEN NULL
                 WHEN COALESCE(deduplication_method, 'none') <> 'none' THEN 'deduplicated'
                 WHEN config ->> 'condition' = 'original' THEN 'original'
-                WHEN NOT (config ? 'protocol') AND experiment = 'pooled'
+                WHEN NOT (config ? 'protocol') AND (experiment = 'pooled' OR mode = 'cross')
                  AND config ->> 'preprocessing' = 'standard'
+                 AND COALESCE(config ->> 'feature_mode', 'tfidf') = 'tfidf'
                  AND config ->> 'engineered' = 'false' AND config ->> 'balance' = 'false'
                     THEN 'original' END AS condition
     FROM experiments AS e

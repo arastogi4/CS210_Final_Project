@@ -1,4 +1,3 @@
--- Compare these counts with the authoritative snapshot and results inventory.
 SELECT (SELECT COUNT(*) FROM datasets) AS datasets,
     (SELECT COUNT(*) FROM emails) AS emails,
     (SELECT COUNT(DISTINCT text_hash) FROM emails) AS exact_hashes,
@@ -9,7 +8,6 @@ SELECT (SELECT COUNT(*) FROM datasets) AS datasets,
     (SELECT COUNT(*) FROM experiments) AS experiments,
     (SELECT COUNT(*) FROM predictions) AS predictions;
 
--- All violation queries should return zero.
 SELECT COUNT(*) AS emails_without_features
 FROM emails AS e
 LEFT JOIN email_features AS f ON e.email_id = f.email_id

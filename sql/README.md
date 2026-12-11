@@ -31,7 +31,7 @@ The import expects these original artifacts:
 | `results/splits/<experiment_id>_membership.csv` | Actual memberships for deduplication, size-matched controls, and neural evaluations when available |
 | `results/predictions/<experiment_id>.csv` and `.json` | Test predictions and run configuration |
 
-Use `--processed` and `--results` to point at a copy of Saim's artifacts. If new metrics are staged separately, `--metrics` selects a metrics CSV with its matching split and prediction files accessible under `--results`. The project keeps the descriptive audit CSVs as source evidence. The associated counts and summaries are recomputed using SQL rather than importing a second copy. Balanced baseline runs would need explicit resampling records. The 42 tracked summaries are unbalanced.
+Use `--processed` and `--results` to point at a copy of Saim's artifacts. If new metrics are staged separately, `--metrics` selects a metrics CSV with its matching split and prediction files accessible under `--results`. The project keeps the descriptive audit CSVs as source evidence. The associated counts and summaries are recomputed using SQL rather than importing a second copy. Balanced runs preserve unique source memberships and the recorded oversampled fitting total. The provided artifacts do not contain per-email oversampling multiplicities.
 
 Load order follows the foreign keys. The importer streams Parquet in batches and predictions one CSV row at a time. Temporary staging tables support PostgreSQL COPY and detect contradictory input. Only IDs and metadata required for cross-checks are held in memory. Blank metrics remain NULL. NUL characters are removed from text. An original date string remains in `date_raw`, and `sent_at` is populated only for a parseable timestamp with an explicit time zone.
 
@@ -77,6 +77,27 @@ python sql/verify.py --metrics "$SNAPSHOT/results/metrics.csv" --processed "$SNA
 
 Set `SNAPSHOT` to the root of the private snapshot with normal nested directories. Some copies extracted on macOS have literal backslashes in file names. Use a separate staging directory with normalized paths for those copies. On Windows use `$env:DATABASE_URL` for the connection and `psql $env:DATABASE_URL -v ON_ERROR_STOP=1 -f sql/schema.sql` to create tables. Use a fresh database for initial import. The verification command exits nonzero for inventory or integrity discrepancies and writes seven aggregate CSVs after passing. Dataset provenance is documented by matching the source keys in `datasets` to the source inventory in `docs/label_policy.md` and `datasets/README.md`. The shared-cluster CSV counts connected components. The overall direct-pair count comes from `duplicate_pairs`.
 
-The original 42-run snapshot imported on PostgreSQL 16.2 in 95 seconds. Re-ingestion using the stricter prediction and metric checks took 38 seconds and preserved the counts. The verification output reported 6 datasets, 82,486 emails, 81,890 exact hashes, 72,624 clusters, 1,464,277 pairs, 82,486 features, 8 splits, 42 experiments, and 709,434 predictions. All reported violation counts were zero.
+The final verified inventory has 179 experiments across 11 saved splits and 3,826,310 predictions. The database also contains 82,486 emails, 82,486 feature rows, 72,624 clusters, and 1,464,277 duplicate pairs.
 
-After GPU runs return, stage a combined inventory following `docs/mlp.md`. Reuse the same processed files and pass the combined staging directory to `--results`. Use the combined metrics inventory for verification. The long metrics table records validation counts and early-stopping statistics when those values are available. The importer requires the separately recorded train/validation/test roles for MLP and transformer runs. Balanced training runs require a representation for sampling multiplicity before they can be imported.
+## Final local inventory
+
+The private processed Parquets are staged in `checkpoints/original-processed/`. The private consolidated inventory, split memberships, predictions, configurations, and available training histories are in `checkpoints/final-results/`. Git ignores both directories. Aggregate exports are in `results/sql/`.
+
+From the repository root, with a PostgreSQL connection configured through `DATABASE_URL`:
+
+```sh
+python sql/ingest.py --processed checkpoints/original-processed --results checkpoints/final-results
+python sql/verify.py --metrics checkpoints/final-results/metrics.csv --processed checkpoints/original-processed --output results/sql
+```
+
+Use `sql/schema.sql` once for a new database. To rebuild the private consolidated inventory from the original archives, use a new output directory:
+
+```sh
+python -m src.stage_mlp_results \
+  --original /path/to/CS210_classical_results_159 \
+  --transformer-runs /path/to/CS210_DistilBERT_results \
+  --runs /path/to/CS210_MLP_results \
+  --output checkpoints/final-results
+```
+
+The staging command normalizes Windows-style paths, preserves the classical inventory, and keeps neural validation membership distinct from fit and test. The controlled SQL comparison groups runs by split and cohort. Representative-sensitivity runs remain identifiable in the model metrics export.

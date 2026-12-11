@@ -106,7 +106,6 @@ def load_source(source, filename):
         for i in range(len(df))
     ]
 
-    # Record missing values before replacing them.
     for col in ["subject", "body"]:
         df[f"missing_{col}"] = (
             df[col].isna()
@@ -124,7 +123,6 @@ def load_source(source, filename):
             .str.replace("\x00", "", regex=False)
         )
 
-    # Preserve the original supplied labels.
     df["raw_label"] = df["label"].astype("string")
 
     numeric = pd.to_numeric(
@@ -136,14 +134,12 @@ def load_source(source, filename):
         numeric.isin([0, 1])
     ).astype("Int64")
 
-    # Reserved for independently verified labels.
     df["canonical_label"] = pd.Series(
         pd.NA,
         index=df.index,
         dtype="Int64"
     )
 
-    # Standardize optional metadata columns.
     for col in OPTIONAL_COLUMNS:
         if col not in df.columns:
             df[col] = pd.NA
@@ -154,12 +150,10 @@ def load_source(source, filename):
             .str.replace("\x00", "", regex=False)
         )
 
-    # Combine subject and body for model training.
     df["text"] = (
         df["subject"] + "\n" + df["body"]
     ).str.strip()
 
-    # Generate normalized exact-duplicate hashes.
     df["text_hash"] = [
         make_hash(subject, body)
         for subject, body in zip(
@@ -235,7 +229,6 @@ def main():
     print("CS210 EMAIL DATA PREPARATION")
     print("=" * 60)
 
-    # Load all six individual sources.
     frames = [
         load_source(source, filename)
         for source, filename in SOURCES.items()
@@ -255,7 +248,6 @@ def main():
 
     audit = audit_data(emails)
 
-    # Analyze exact hashes across all sources.
     hashes = (
         emails.groupby("text_hash")
         .agg(

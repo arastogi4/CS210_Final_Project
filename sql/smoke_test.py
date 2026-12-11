@@ -125,7 +125,6 @@ def check_validation_metadata():
 
 def main():
     check_validation_metadata()
-    # Use a unique schema so existing project data is isolated from the fixture.
     name = sql.Identifier(f"cs210_smoke_{uuid4().hex}")
     directory = Path(__file__).resolve().parent
     with TemporaryDirectory(prefix="cs210-synthetic-") as temporary:

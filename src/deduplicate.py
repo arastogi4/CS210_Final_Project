@@ -204,8 +204,6 @@ def main():
             if not other:
                 continue
 
-            # Maximum possible Jaccard similarity
-            # given the two set sizes.
             upper_bound = (
                 min(len(current), len(other))
                 / max(len(current), len(other))

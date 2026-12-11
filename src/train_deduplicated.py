@@ -179,14 +179,11 @@ def deduplicate_training(train):
 
     clean = train.loc[~conflict_mask].copy()
 
-    # Prefer records with complete subject/body fields.
     clean["missing_fields"] = (
         clean["missing_subject"].astype(int)
         + clean["missing_body"].astype(int)
     )
 
-    # Deterministic representative selection.
-    # Do not use test performance to select records.
     clean = clean.sort_values(
         [
             "duplicate_cluster_id",
@@ -556,8 +553,6 @@ def main():
             index=False,
         )
 
-        # Verify identical test membership and targets
-        # against the original model's predictions.
         original_id = baseline.loc[
             baseline["model"] == name,
             "experiment_id",
@@ -588,8 +583,6 @@ def main():
         ) as file:
             json.dump(config, file, indent=2)
 
-        # Save actual experiment membership separately
-        # without overwriting the original shared split.
         membership.assign(
             experiment_id=experiment_id,
             split_id=split_id,

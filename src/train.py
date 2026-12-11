@@ -219,12 +219,10 @@ def make_features(train, test, args):
 
     print("Fitting TF-IDF on training records...", flush=True)
 
-    # Fit exclusively on training data.
     x_train = vectorizer.fit_transform(
         train["text"]
     )
 
-    # Transform test records without fitting.
     x_test = vectorizer.transform(
         test["text"]
     )

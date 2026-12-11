@@ -62,8 +62,6 @@ def sample_matched_training(
     deduplicated_train,
     seed,
 ):
-    # Apply the same conflicting-label policy
-    # as the deduplicated experiment.
     eligible = remove_conflicting_clusters(
         original_train
     )
@@ -108,8 +106,6 @@ def sample_matched_training(
         random_state=seed,
     ).reset_index(drop=True)
 
-    # Verify the control has the same size,
-    # source composition and class distribution.
     assert len(matched) == len(deduplicated_train)
 
     assert matched["email_id"].is_unique
@@ -594,8 +590,6 @@ def main():
         "test_records"
     ].eq(len(test)).all()
 
-    # Verify the reconstructed deduplicated training
-    # set matches the previously saved experiment.
     for _, row in deduplicated_results.iterrows():
         experiment_id = row["experiment_id"]
 
