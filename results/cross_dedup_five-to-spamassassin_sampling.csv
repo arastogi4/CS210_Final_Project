@@ -1,0 +1,6 @@
+split,sampling_seed,original_records,deduplicated_records,matched_records,matched_unique_clusters
+five-to-spamassassin,42,76677,67547,67547,60307
+five-to-spamassassin,43,76677,67547,67547,60310
+five-to-spamassassin,44,76677,67547,67547,60287
+five-to-spamassassin,45,76677,67547,67547,60411
+five-to-spamassassin,46,76677,67547,67547,60349

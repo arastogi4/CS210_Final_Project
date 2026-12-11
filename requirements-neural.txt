@@ -1,0 +1,9 @@
+-r requirements.txt
+
+# Install the appropriate PyTorch build first.
+torch==2.11.0
+
+transformers==5.27.0
+datasets==5.2.0
+accelerate==1.16.0
+safetensors
