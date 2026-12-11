@@ -1,0 +1,6 @@
+split,sampling_seed,original_records,deduplicated_records,matched_records,matched_unique_clusters
+ceas-to-enron,42,39154,32839,32839,28025
+ceas-to-enron,43,39154,32839,32839,28010
+ceas-to-enron,44,39154,32839,32839,27990
+ceas-to-enron,45,39154,32839,32839,28104
+ceas-to-enron,46,39154,32839,32839,28062
